@@ -1,31 +1,180 @@
-# SAML Troubleshooting Kit for Microsoft Entra ID
+<a id="top"></a>
 
-Two PowerShell scripts that check a **SAML response from Microsoft Entra ID** and tell you, in plain PASS / FAIL / WARN lines, what is wrong and how to fix it.
+<div align="center">
 
-You don't need to set anything up. The scripts work everything out from the response itself.
+# 🔐 SAML TS Kits · Entra ID SAML Troubleshooter
 
-| Script | Use it when |
-|---|---|
-| `Check-SamlResponse.ps1` | You have **just the SAMLResponse** (copied from DevTools or saved to a file). |
-| `Check-SamlResponse_HAR.ps1` | You have a **whole login recorded as a HAR file**. It finds the SAMLResponse by itself and also shows **what the app did** with it. Use this one when Entra says the sign-in worked (error code 0) but the app still fails. |
+**Two PowerShell scripts that decode a Microsoft Entra ID SAML response, check it with plain PASS / FAIL / WARN lines, and tell you how to fix what's wrong. They also show what the app did with the response. No setup, no modules, no config.**
+
+[![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/)
+[![Entra ID](https://img.shields.io/badge/Microsoft-Entra_ID-0078D4?logo=microsoft&logoColor=white)](https://learn.microsoft.com/entra/identity/enterprise-apps/plan-sso-deployment)
+[![SAML](https://img.shields.io/badge/Protocol-SAML_2.0-6E40C9)](https://learn.microsoft.com/entra/identity-platform/single-sign-on-saml-protocol)
+[![HAR](https://img.shields.io/badge/Input-HAR_%7C_SAMLResponse-E44D26)](https://learn.microsoft.com/azure/azure-portal/capture-browser-trace)
+[![No modules](https://img.shields.io/badge/Dependencies-none-2EA44F)](#prerequisites)
+[![Stars](https://img.shields.io/github/stars/21bshwjt/SAML_TS_Kits?style=social)](https://github.com/21bshwjt/SAML_TS_Kits/stargazers)
+[![Forks](https://img.shields.io/github/forks/21bshwjt/SAML_TS_Kits?style=social)](https://github.com/21bshwjt/SAML_TS_Kits/network/members)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Follow_me-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/in/bshwjt/)
+
+[Quick start](#quick-start) · [Sample output](#sample-output) · [How it works](#how-it-works) · [What gets checked](#checks) · [Troubleshooting](#troubleshooting)
+
+</div>
 
 ---
 
-## ⚠️ Security first
+<a id="toc"></a>
+## 📑 Table of contents
 
-A SAMLResponse or a HAR file is a **live login pass**. It also holds the user's name, email address and tenant ID.
+- 💡 [Why?](#why)
+- ✨ [Features](#features)
+- 🖥 [Sample output](#sample-output)
+- 🏗 [How it works](#how-it-works)
+- 📋 [Prerequisites](#prerequisites)
+- 🚀 [Quick start](#quick-start)
+- 🎥 [Step 1 · Capture the login](#step-1)
+- 🧪 [Step 2 · Run the check](#step-2)
+- 📖 [Step 3 · Read the result](#step-3)
+- ✅ [What gets checked](#checks)
+- 🧯 [Troubleshooting](#troubleshooting)
+- 🛡 [Security](#security)
+- 📁 [Project structure](#project-structure)
 
-- **Don't commit them.** The `.gitignore` in this repo already blocks `*.har` and `samlresponse*.txt`.
-- **Don't paste them** into chat tools, tickets or websites.
-- Delete them when you have finished troubleshooting.
+<a id="why"></a>
+## 💡 Why?
 
----
+A common SAML ticket: **Entra's sign-in log shows success (error code 0), but the app still fails.** The answer is in the SAML response and in the app's reply to it, but reading Base64 XML by hand is slow and easy to get wrong.
 
-## Requirements
+These scripts:
 
-- Windows with **PowerShell 7+** (`pwsh`) or **Windows PowerShell 5.1** (`powershell`)
-- A browser with DevTools (Edge or Chrome)
-- No modules to install
+- **decode and check** the SAMLResponse for you: status, issuer, audience, ACS URL, time window, signature, certificate and claims,
+- **check the signature** against the certificate in the response,
+- read a whole **HAR** capture to show **what the app did** (HTTP status, redirect, error text), and
+- end with the values **only you can confirm** against the app's configuration.
+
+> [!TIP]
+> ⏱ From capture to answer: **about 2 minutes**.
+
+<a id="features"></a>
+## ✨ Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🔎 Zero-config checks
+Everything is worked out from the response itself. You don't enter a tenant, Entity ID or certificate first.
+
+</td>
+<td width="50%" valign="top">
+
+### ✍ Signature check
+Checks the XML signature, makes sure it covers the element it sits in (protects against signature wrapping), flags SHA-1, and shows how long the certificate has left.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🧾 Claims explained
+Lists every claim, finds **role** and **group** claims, and flags **group overage** (`groups.link`), empty claims and a `tenantid` mismatch.
+
+</td>
+<td valign="top">
+
+### 🌐 App-side view (HAR)
+Shows the app's HTTP status, where it redirected, and any error text in its reply, so you see both sides of the login in one run.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🔁 Entra vs app comparison
+Compares the SAMLResponse **Entra sent** (its auto-submit form) with what the **browser POSTed** to the app. It also catches a response the browser never sent.
+
+</td>
+<td valign="top">
+
+### 💻 Runs anywhere on Windows
+Works in **PowerShell 7+** and **Windows PowerShell 5.1**. It reads the response from the clipboard, a file or a HAR.
+
+</td>
+</tr>
+</table>
+
+<a id="sample-output"></a>
+## 🖥 Sample output
+
+<sub>Example values only.</sub>
+
+```text
+Reading SAMLResponse from HAR: .\login.har
+
+---- Response ----
+[PASS] Status                 Success
+[PASS] Issuer (Entra tenant)  https://sts.windows.net/00000000-0000-0000-0000-000000000000/
+[PASS] Audience present       urn:my-saml-app
+[PASS] Recipient = Destination https://app.contoso.com/saml/acs
+[PASS] ACS URL uses HTTPS     https://app.contoso.com/saml/acs
+[INFO] Login type             SP-initiated (started from the app)
+
+---- Signature ----
+[PASS] Signature on <Assertion> valid
+[PASS] Signs its own element  #_d15f5e77-...
+[PASS] Algorithm              rsa-sha256
+[PASS] Cert expiry            2029-11-23 (1084 days left)
+
+---- Claims ----
+  emailaddress               user@contoso.com
+  givenname                  Alex
+[INFO] Groups                 No group claim sent (add one in Attributes & Claims if the app needs it)
+
+---- App side (what happened after the response) ----
+[INFO] Entra returned it in   https://login.microsoftonline.com/kmsi
+[INFO] ACS POST               https://app.contoso.com/saml/acs
+[PASS] App got what Entra sent identical
+[PASS] App accepted (HTTP)    302 -> /
+
+ALL CHECKS PASSED (0 warning(s)) - the response is well-formed and correctly signed by Entra.
+
+Confirm these against the app's config (only you can):
+  Audience    urn:my-saml-app                    = app's Entity ID / Identifier
+  ACS URL     https://app.contoso.com/saml/acs   = app's Reply URL
+  Thumbprint  6D3D8FE0BF1C8EB2...                = Entra > Single sign-on > SAML Certificates
+  Tenant      00000000-0000-...                  = your Entra tenant ID
+```
+
+<a id="how-it-works"></a>
+## 🏗 How it works
+
+```mermaid
+flowchart LR
+    User[👤 Browser] -->|1. sign in| Entra[🏛 Entra ID]
+    Entra -->|2. auto-submit form<br/>with SAMLResponse| User
+    User -->|3. POST SAMLResponse| App[🌐 App ACS URL]
+    App -->|4. 302 / 200 / error| User
+    User -. DevTools<br/>Save all as HAR .-> HAR[📦 login.har]
+    HAR --> HarScript[🧪 Check-SamlResponse_HAR.ps1]
+    Clip[📋 Clipboard / samlresponse.txt] --> Script[🧪 Check-SamlResponse.ps1]
+    HarScript --> Report[✅ PASS / FAIL / WARN report]
+    Script --> Report
+```
+
+| Script | Input | Use it when |
+|---|---|---|
+| 🧪 `Check-SamlResponse.ps1` | SAMLResponse from the **clipboard** or a **file** (Base64 or XML) | You only need to inspect the token Entra issued. |
+| 🧪 `Check-SamlResponse_HAR.ps1` | A **HAR** file of the whole login | Entra says success but the app fails. This script also reports the **app side**. |
+
+> [!NOTE]
+> Both scripts are **read-only**. They don't call Entra, Microsoft Graph or the app; they only read what you give them.
+
+<a id="prerequisites"></a>
+## 📋 Prerequisites
+
+| | Requirement | Notes |
+|---|---|---|
+| 💻 | Windows with **PowerShell 7+** or **Windows PowerShell 5.1** | No modules to install. |
+| 🌐 | Edge or Chrome with **DevTools** | To capture the login. |
+| 🐙 | Git | To clone the repo. |
 
 If Windows blocks the script the first time, allow it for the current window only:
 
@@ -33,128 +182,151 @@ If Windows blocks the script the first time, allow it for the current window onl
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 
----
-
-## Quick start
+<a id="quick-start"></a>
+## 🚀 Quick start
 
 ```powershell
-git clone <this-repo-url>
+# 1️⃣ Clone
+git clone https://github.com/21bshwjt/SAML_TS_Kits.git
 cd SAML_TS_Kits
+
+# 2️⃣ Capture the login as login.har (see Step 1)
+
+# 3️⃣ Check it
+pwsh -File .\Check-SamlResponse_HAR.ps1 -HarFile .\login.har
 ```
 
-Then pick **Option A** or **Option B** below.
+> [!TIP]
+> No HAR? Copy the SAMLResponse value in DevTools and run `pwsh -File .\Check-SamlResponse.ps1`. It reads the response from the clipboard.
 
----
-
-## Option A: Check a whole login (HAR), recommended
-
-### 1. Record the login
+<a id="step-1"></a>
+## 🎥 Step 1 · Capture the login
 
 1. Open an **InPrivate / Incognito** window, so you start signed out.
 2. Press **F12** to open DevTools, then go to the **Network** tab.
 3. Tick **Preserve log**. Without it, the capture is lost when the page redirects.
 4. Go to the app and sign in until you see the problem.
-5. Right-click any row in the Network list and choose **Save all as HAR with content**.
-6. Save it into this folder as `login.har`.
+5. Pick how you want to save it:
 
-### 2. Run the check
+<details>
+<summary><b>📦 Option A: Save the whole login as a HAR (recommended)</b></summary>
+<br/>
 
-```powershell
-pwsh -File .\Check-SamlResponse_HAR.ps1 -HarFile .\login.har
-```
+Right-click any row in the Network list, choose **Save all as HAR with content**, and save it into this folder as `login.har`.
 
-If the capture contains more than one SAML app, pick the right one with part of its ACS URL:
+</details>
 
-```powershell
-pwsh -File .\Check-SamlResponse_HAR.ps1 -HarFile .\login.har -Acs 'saml/acs'
-```
+<details>
+<summary><b>📋 Option B: Copy just the SAMLResponse</b></summary>
+<br/>
 
-The HAR script also reads the page Entra returned (the auto-submit form). So it can tell you whether:
+1. In the Network list, find the **POST** to the app's ACS URL (often `.../saml/acs` or `.../saml2`). Tip: type `saml` in the filter box.
+2. Open the **Payload** tab, right-click **SAMLResponse**, and choose **Copy value**.
+3. Either leave it on the clipboard, or paste it into `samlresponse.txt` in this folder.
 
-- the app received **exactly** what Entra sent, or
-- Entra issued a response that the browser **never POSTed** to the app.
+</details>
 
----
+<a id="step-2"></a>
+## 🧪 Step 2 · Run the check
 
-## Option B: Check just the SAMLResponse
+| Input | Command |
+|---|---|
+| 📦 HAR file | `pwsh -File .\Check-SamlResponse_HAR.ps1 -HarFile .\login.har` |
+| 📦 HAR with several SAML apps | `pwsh -File .\Check-SamlResponse_HAR.ps1 -HarFile .\login.har -Acs 'saml/acs'` |
+| 📋 Clipboard | `pwsh -File .\Check-SamlResponse.ps1` |
+| 📄 File (Base64 or XML) | `pwsh -File .\Check-SamlResponse.ps1 -ResponseFile .\samlresponse.txt` |
 
-### 1. Copy the SAMLResponse
+<details>
+<summary><b>⚙ Parameters</b></summary>
+<br/>
 
-1. Follow steps 1 to 4 of Option A.
-2. In the Network list, find the **POST** to the app's ACS URL (often `.../saml/acs` or `.../saml2`).
-   Tip: type `saml` in the filter box.
-3. Open the **Payload** tab, right-click **SAMLResponse**, and choose **Copy value**.
+| Script | Parameter | Description |
+|---|---|---|
+| `Check-SamlResponse_HAR.ps1` | `-HarFile` | HAR exported from DevTools. The script finds the SAMLResponse and the app's reply on its own. |
+| `Check-SamlResponse_HAR.ps1` | `-ResponseFile` | Alternatively, a file holding just the SAMLResponse. |
+| `Check-SamlResponse_HAR.ps1` | `-Acs` | Part of the ACS URL, to pick one app when the HAR has more than one. |
+| `Check-SamlResponse.ps1` | `-ResponseFile` | File holding the SAMLResponse. Leave it out to read from the clipboard. |
 
-### 2. Run the check
+On Windows PowerShell 5.1, use `powershell -File ...` in place of `pwsh -File ...`.
 
-**From the clipboard** (nothing to save):
+</details>
 
-```powershell
-pwsh -File .\Check-SamlResponse.ps1
-```
+<a id="step-3"></a>
+## 📖 Step 3 · Read the result
 
-**From a file:** paste the value into `samlresponse.txt` in this folder, then run:
+| Tag | Meaning |
+|---|---|
+| 🟢 `[PASS]` | Fine. |
+| 🔴 `[FAIL]` | Broken. The yellow `->` line under it says what to change. |
+| 🟡 `[WARN]` | Works, but should be fixed (for example, SHA-1 or a certificate that expires soon). |
+| ⚪ `[INFO]` | Context only. |
 
-```powershell
-pwsh -File .\Check-SamlResponse.ps1 -ResponseFile .\samlresponse.txt
-```
+> [!IMPORTANT]
+> **ALL CHECKS PASSED** means the token is well-formed and correctly signed by Entra. The app can still reject it if its own settings differ, so compare the **Confirm these** values at the end against the app's configuration.
 
-The file can hold the raw Base64 value or the decoded XML.
-
----
-
-## What gets checked
+<a id="checks"></a>
+## ✅ What gets checked
 
 | Section | Checks |
 |---|---|
-| **Response** | Status = Success; Issuer is an Entra tenant (`https://sts.windows.net/<tenant>/`); the Response and the Assertion have the same issuer; Audience is present; Destination = Recipient; ACS URL uses HTTPS; InResponseTo values match (SP- or IdP-initiated) |
-| **Time** | The assertion was valid when issued (NotBefore / NotOnOrAfter), the window length, and the delivery deadline |
-| **User** | NameID is present and fits its format (for example, an email address for `emailAddress`) |
-| **Signature** | The signature is valid, it signs its own element (protects against signature wrapping), the algorithm (warns on SHA-1), and certificate expiry (warns at under 60 days) |
-| **Claims** | Lists every claim; finds role and group claims; flags group overage (`groups.link`), empty claims, and a mismatch between the `tenantid` claim and the issuer |
-| **App side** *(HAR only)* | Entra's page vs. the ACS POST (identical?), the app's HTTP status, the redirect target, and any error text in the app's reply |
+| 📨 **Response** | Status = Success; Issuer is an Entra tenant (`https://sts.windows.net/<tenant>/`); the Response and the Assertion have the same issuer; Audience is present; Destination = Recipient; ACS URL uses HTTPS; InResponseTo values match (SP- or IdP-initiated) |
+| ⏰ **Time** | The assertion was valid when issued (NotBefore / NotOnOrAfter), the window length, and the delivery deadline |
+| 👤 **User** | NameID is present and fits its format (for example, an email address for `emailAddress`) |
+| ✍ **Signature** | The signature is valid, it signs its own element, the algorithm (warns on SHA-1), and certificate expiry (warns at under 60 days) |
+| 🧾 **Claims** | Lists every claim; finds role and group claims; flags group overage, empty claims, and a mismatch between the `tenantid` claim and the issuer |
+| 🌐 **App side** *(HAR only)* | Entra's form vs. the ACS POST (identical?), whether the browser POSTed at all, the app's HTTP status, the redirect target, and any error text in the app's reply |
 
-At the end, the script prints the values **only you can confirm** against the app's configuration:
+<a id="troubleshooting"></a>
+## 🧯 Troubleshooting
 
-```
-Audience    urn:your-app                     = app's Entity ID / Identifier
-ACS URL     https://your-app/saml/acs        = app's Reply URL
-Thumbprint  6D3D8F...                        = Entra > Single sign-on > SAML Certificates
-Tenant      xxxxxxxx-xxxx-...                = your Entra tenant ID
-```
-
----
-
-## Reading the result
-
-- `[PASS]`: fine.
-- `[FAIL]`: broken. The yellow `->` line under it says what to change.
-- `[WARN]`: works, but should be fixed (for example, SHA-1 or a certificate that expires soon).
-- `[INFO]`: context only.
-
-### Common failures and fixes
-
-| You see | Fix |
+| Symptom | Fix |
 |---|---|
-| `Status` FAIL with an AADSTS code | Entra refused the sign-in. Look up the code, and check **Entra > Sign-in logs**. |
-| `Audience present` FAIL, or the app says "invalid audience" | Set **Identifier (Entity ID)** in **Basic SAML Configuration** to exactly what the app expects. |
-| `Recipient = Destination` FAIL | Set **Reply URL (ACS URL)** in Basic SAML Configuration to the app's ACS URL. |
-| `Signature ... INVALID` | The response was changed or cut off. Copy it again with **Copy value**, or check for a proxy that rewrites it. |
-| `Cert expiry` FAIL / WARN | Renew it under **Entra > SAML Certificates**, upload the new certificate to the app, then make it active. |
-| `Valid when issued` FAIL | Fix the clock on the app server (NTP). |
-| `Group overage` WARN | Filter the group claim to **Groups assigned to the application**. |
-| `Assertion: Encrypted` | Token encryption is on, so only the app can read the assertion. Turn it off temporarily to inspect. |
-| `Browser POSTed to app` FAIL *(HAR)* | The form never reached the app: a browser extension or CSP blocked it, the tab closed, or Preserve log was off. |
-| `App accepted (HTTP)` FAIL *(HAR)* | Entra did its part; the app rejected the response. Read the app error text shown, then the app's server log. |
+| ❌ `Status` FAIL with an AADSTS code | Entra refused the sign-in. Look up the code, and check **Entra > Sign-in logs**. |
+| 🎯 `Audience present` FAIL, or the app says "invalid audience" | Set **Identifier (Entity ID)** in **Basic SAML Configuration** to exactly what the app expects. |
+| 🔀 `Recipient = Destination` FAIL | Set **Reply URL (ACS URL)** in Basic SAML Configuration to the app's ACS URL. |
+| ✍ `Signature ... INVALID` | The response was changed or cut off. Copy it again with **Copy value**, or check for a proxy that rewrites it. |
+| 📜 `Cert expiry` FAIL / WARN | Renew it under **Entra > SAML Certificates**, upload the new certificate to the app, then make it active. |
+| ⏰ `Valid when issued` FAIL | Fix the clock on the app server (NTP). |
+| 👥 `Group overage` WARN | Filter the group claim to **Groups assigned to the application**. |
+| 🔒 `Assertion: Encrypted` | Token encryption is on, so only the app can read the assertion. Turn it off temporarily to inspect. |
+| 🚫 `Browser POSTed to app` FAIL *(HAR)* | The form never reached the app: a browser extension or CSP blocked it, the tab closed, or Preserve log was off. |
+| 🌐 `App accepted (HTTP)` FAIL *(HAR)* | Entra did its part; the app rejected the response. Read the app error text shown, then the app's server log. |
+| 📭 "No SAMLResponse found in the HAR" | Turn on **Preserve log** and save with **Save all as HAR *with content***. |
+| 🧩 "Doesn't start like a SAMLResponse" | Part of the value was lost when copying. Copy it again with **Copy value**, not by selecting the text. |
+| 🛑 "Running scripts is disabled" | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in that window. |
+
+<a id="security"></a>
+## 🛡 Security
+
+> [!CAUTION]
+> A **SAMLResponse** or a **HAR** file is a **live login pass**. It also holds the user's name, email address and tenant ID.
+
+- 🚫 **Don't commit them.** The [`.gitignore`](.gitignore) already blocks `*.har`, `samlresponse*.txt/.xml`, certificates and keys.
+- 🚫 **Don't paste them** into chat tools, tickets or websites.
+- 🧹 **Delete them** when you have finished troubleshooting.
+- 🔒 The scripts make **no network calls**; everything stays on your machine.
+
+<a id="project-structure"></a>
+## 📁 Project structure
+
+```text
+📦 SAML_TS_Kits
+ ┣ 📜 Check-SamlResponse.ps1       # 🧪 check one SAMLResponse (clipboard or file)
+ ┣ 📜 Check-SamlResponse_HAR.ps1   # 🧪 check a whole login from a HAR, including the app side
+ ┣ 📜 .gitignore                   # 🛡 keeps captures, certificates and keys out of git
+ ┗ 📜 README.md
+```
 
 ---
 
-## Repository layout
+<div align="center">
 
-```
-SAML_TS_Kits/
-├── Check-SamlResponse.ps1       # check a single SAMLResponse (clipboard or file)
-├── Check-SamlResponse_HAR.ps1   # check a whole login from a HAR file, including the app side
-├── README.md
-└── .gitignore                   # keeps *.har and samlresponse*.txt out of git
-```
+Built with ❤ using **PowerShell** for **Microsoft Entra ID** admins
+
+⭐ If this saved you a SAML ticket, give the repo a star! Comments and feedback are welcome.
+
+[![Follow me on LinkedIn](https://img.shields.io/badge/Follow_me_on-LinkedIn-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/bshwjt/)
+
+[⬆ Back to top](#top)
+
+</div>
