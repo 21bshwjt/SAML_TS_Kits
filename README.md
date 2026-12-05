@@ -33,6 +33,7 @@
 - 🎥 [Step 1 · Capture the login](#step-1)
 - 🧪 [Step 2 · Run the check](#step-2)
 - 📖 [Step 3 · Read the result](#step-3)
+- 🔁 [Step 4 · Replay test (optional)](#step-4)
 - ✅ [What gets checked](#checks)
 - 🧯 [Troubleshooting](#troubleshooting)
 - 🛡 [Security](#security)
@@ -264,6 +265,49 @@ On Windows PowerShell 5.1, use `powershell -File ...` in place of `pwsh -File ..
 > [!IMPORTANT]
 > **ALL CHECKS PASSED** means the token is well-formed and correctly signed by Entra. The app can still reject it if its own settings differ, so compare the **Confirm these** values at the end against the app's configuration.
 
+<a id="step-4"></a>
+## 🔁 Step 4 · Replay test (optional)
+
+The scripts show whether **Entra's token is good**. If it is, and the app still fails, the next question is **what does the app do with this exact token?** A replay test answers that: it re-sends the captured SAMLResponse to the app's ACS URL from a small local HTML page, so you can reproduce the failure without going through Entra again. It's useful for:
+
+- watching the app's reply in DevTools while the app team watches the server log,
+- sending the **same** token again after the app team changes a setting (Entity ID, certificate, claim mapping), to see if the change fixes it.
+
+**1. Create the page.** Save this as `saml-replay.html` in this folder. The `.gitignore` keeps it out of git, because once filled in it holds a live token.
+
+```html
+<!DOCTYPE html>
+<html>
+<body onload="document.forms[0].submit()">
+  <p>Submitting captured SAMLResponse to the app... (replay test)</p>
+  <form method="POST" action="https://YOUR-APP/saml/acs">
+    <input type="hidden" name="SAMLResponse" value="PASTE_SAMLRESPONSE_VALUE_HERE">
+
+    <!-- RelayState: optional. Only if the app's /saml/acs POST (DevTools > Payload > Form Data)
+         shows a RelayState field. If it does, uncomment the next line and paste its value.
+         If there's no RelayState in the Form Data, leave this commented out. -->
+    <!-- <input type="hidden" name="RelayState" value="PASTE_RELAYSTATE_IF_PRESENT"> -->
+  </form>
+</body>
+</html>
+```
+
+**2. Fill in three values:**
+
+| Placeholder | Where to get it |
+|---|---|
+| `https://YOUR-APP/saml/acs` | The app's ACS URL. The scripts print it as **ACS URL** at the end. |
+| `PASTE_SAMLRESPONSE_VALUE_HERE` | DevTools > the POST to the ACS URL > **Payload** > right-click **SAMLResponse** > **Copy value**. |
+| `PASTE_RELAYSTATE_IF_PRESENT` | Only if the same Payload shows **RelayState**. Copy its value the same way and uncomment that line. |
+
+**3. Run it.** Open DevTools (**F12** > **Network**, tick **Preserve log**), then open `saml-replay.html` in the **same browser window** you captured the login in. The page posts the form straight away. Look at the ACS POST's status and response, the same way the HAR script's **App side** section does.
+
+> [!WARNING]
+> - ⏰ **It only works while the token is valid.** The **Time** section shows the window (usually about 1 hour after sign-in). After that, any app rejects it as expired, which tells you nothing new.
+> - 🔂 **Many apps reject a token they have already seen** (replay protection). If the replay fails with "already used" or "replay" but the first login got further, that's expected. Capture a fresh login instead.
+> - 🍪 **SP-initiated logins** (the scripts show `Login type SP-initiated`) are tied to the app's session cookie. Replay in the same browser session, or the app may reject the unknown `InResponseTo`.
+> - 🧪 Only replay **your own** test sign-ins against apps you're responsible for. Delete `saml-replay.html` when you're done.
+
 <a id="checks"></a>
 ## ✅ What gets checked
 
@@ -301,7 +345,7 @@ On Windows PowerShell 5.1, use `powershell -File ...` in place of `pwsh -File ..
 > [!CAUTION]
 > A **SAMLResponse** or a **HAR** file is a **live login pass**. It also holds the user's name, email address and tenant ID.
 
-- 🚫 **Don't commit them.** The [`.gitignore`](.gitignore) already blocks `*.har`, `samlresponse*.txt/.xml`, certificates and keys.
+- 🚫 **Don't commit them.** The [`.gitignore`](.gitignore) already blocks `*.har`, `samlresponse*.txt/.xml`, `saml-replay*.html`, certificates and keys.
 - 🚫 **Don't paste them** into chat tools, tickets or websites.
 - 🧹 **Delete them** when you have finished troubleshooting.
 - 🔒 The scripts make **no network calls**; everything stays on your machine.

@@ -4,6 +4,7 @@
 *.har.json
 samlresponse*.txt
 samlresponse*.xml
+saml-replay*.html
 *.saml
 captures/
 
