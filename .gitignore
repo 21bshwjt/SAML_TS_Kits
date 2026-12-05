@@ -1,0 +1,32 @@
+# ---- Captured logins: NEVER commit these ----
+# A HAR or SAMLResponse is a live login pass and contains user details (name, email, tenant ID).
+*.har
+*.har.json
+samlresponse*.txt
+samlresponse*.xml
+*.saml
+captures/
+
+# ---- Certificates / keys ----
+*.cer
+*.crt
+*.pem
+*.pfx
+*.p12
+*.key
+
+# ---- Script output / logs ----
+*.log
+output/
+*.out.txt
+
+# ---- Editor / OS ----
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# ---- Claude Code local settings ----
+.claude/settings.local.json
