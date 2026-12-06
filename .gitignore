@@ -17,7 +17,11 @@ saml-request*.xml
 saml-response*.xml
 report.txt
 
-# ---- Certificates / keys ----
+# ---- Entra metadata (-MetadataFile): public certs, but tenant-specific ----
+*metadata*.xml
+entra-*.xml
+
+# ---- Certificates / keys (incl. -AppCertFile exports) ----
 *.cer
 *.crt
 *.pem

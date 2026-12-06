@@ -123,6 +123,20 @@ Pass `-ExpectedEntityId`, `-ExpectedAcsUrl` and `-ExpectedThumbprint` from the a
 
 </td>
 </tr>
+<tr>
+<td valign="top">
+
+### 📜 Entra ↔ app certificate
+With `-AppCertFile`, checks the app trusts the certificate Entra signed with, and **verifies the signature with the app's copy**, the way the app does. Catches a certificate renewal the app missed.
+
+</td>
+<td valign="top">
+
+### 🗂 Entra metadata
+With `-MetadataFile`, lists every signing certificate Entra publishes, checks the tenant and Login URL, and warns when a renewal certificate isn't in the app yet.
+
+</td>
+</tr>
 </table>
 
 <a id="sample-output"></a>
@@ -273,6 +287,19 @@ Use it on its own to check the request, or with `samlresponse.txt` from the **sa
 
 </details>
 
+<details>
+<summary><b>📜 Optional: get the certificates (for the Entra ↔ app check)</b></summary>
+<br/>
+
+| File | Where to get it | Parameter |
+|---|---|---|
+| The Entra certificate **the app trusts** | The app's SAML / SSO settings (IdP or signing certificate): download it, or paste the copied text into a file such as `app-idp-cert.pem`. If the app imported Entra's metadata, use that XML file. | `-AppCertFile` |
+| **Entra's metadata** | Entra > Enterprise app > **Single sign-on** > **SAML Certificates** > **Federation Metadata XML** > Download | `-MetadataFile` |
+
+`-AppCertFile` accepts `.cer` (binary or Base64), `.pem` (one or more certificates), plain Base64 text, or metadata XML. The script stays offline: you download the files yourself.
+
+</details>
+
 <a id="step-2"></a>
 ## 🧪 Step 2 · Run the check
 
@@ -285,6 +312,7 @@ Use it on its own to check the request, or with `samlresponse.txt` from the **sa
 | ⭐ Request only | `pwsh -File .\Invoke-SamlTroubleshooter.ps1 -RequestFile .\samlrequest.txt` |
 | ⭐ Response only | `pwsh -File .\Invoke-SamlTroubleshooter.ps1 -ResponseFile .\samlresponse.txt` |
 | ⭐ Clipboard (response) | `pwsh -File .\Invoke-SamlTroubleshooter.ps1` |
+| ⭐ HAR + Entra ↔ app certificate | `pwsh -File .\Invoke-SamlTroubleshooter.ps1 -HarFile .\login.har -AppCertFile .\app-idp-cert.cer -MetadataFile .\entra-metadata.xml` |
 | ⭐ Report to share | `pwsh -File .\Invoke-SamlTroubleshooter.ps1 -HarFile .\login.har -Redact -ExportFolder .\saml-report` |
 | 🧪 Short HAR report | `pwsh -File .\Check-SamlResponse_HAR.ps1 -HarFile .\login.har` |
 | 🧪 Response from a file | `pwsh -File .\Check-SamlResponse.ps1 -ResponseFile .\samlresponse.txt` |
@@ -298,11 +326,13 @@ Use it on its own to check the request, or with `samlresponse.txt` from the **sa
 | `-HarFile` | HAR exported from DevTools. The script finds the request, Entra's pages, the response and the app's reply on its own. |
 | `-ResponseFile` | A file holding the SAMLResponse (Base64 from **Copy value**, or decoded XML). |
 | `-RequestFile` | A file holding the SAMLRequest: the full Entra URL, the value, or decoded XML. |
-| `-Request` | Same as `-RequestFile`, with the URL or value passed on the command line. |
+| `-Request` | Same as `-RequestFile`, with the URL or value passed on the command line. A file name works too. |
 | `-Acs` | Part of the ACS URL, to pick one app when the HAR has more than one. |
 | `-ExpectedEntityId` | The Entity ID configured **in the app**. Checks it against the request and the Audience. |
 | `-ExpectedAcsUrl` | The ACS URL configured **in the app**. Checks it against the Destination. |
 | `-ExpectedThumbprint` | Thumbprint of the Entra certificate uploaded **to the app**. Colons, spaces and case don't matter. |
+| `-AppCertFile` | The Entra certificate **the app trusts** (`.cer`, `.pem`, Base64, or the metadata XML the app imported). Checks it's the certificate Entra signed with, and verifies the signature with it. |
+| `-MetadataFile` | Entra's **Federation Metadata XML** for the app. Lists Entra's signing certificates and compares them with the response and with `-AppCertFile`. |
 | `-Redact` | Masks user values (NameID, names, emails, object IDs) so the output can be shared. |
 | `-ExportFolder` | Saves `report.txt`, plus `saml-request.xml` and `saml-response.xml` when `-Redact` is off. |
 
@@ -343,6 +373,7 @@ The **Verdict** at the end names the step that broke:
 | **The app's SAML request is wrong** | The app sent the wrong Entity ID, ACS URL or binding. Fix the app's SAML settings. |
 | **Entra's SAML response has a problem** | Signature, certificate, time window, NameID or claims. |
 | **The response doesn't match what the app asked for** | Entity ID or ACS URL differ between the app and Entra, or the request and response come from different sign-ins. |
+| **Certificate mismatch** | The app trusts a different certificate than the one Entra signs with, or the metadata is from another tenant or app. Upload Entra's active certificate to the app. |
 | **The problem is between the browser and the app** | Entra did its part. The app rejected the response, never received it, or lost the session. Read the app's server log. |
 
 > [!IMPORTANT]
@@ -405,6 +436,7 @@ The scripts show whether **Entra's token is good**. If it is, and the app still 
 | ✍ **Signature** | The signature is valid, it signs its own element, the algorithm (warns on SHA-1), and certificate expiry (warns at under 60 days) |
 | 🧾 **Claims** | Lists every claim; finds role and group claims; flags group overage, empty claims, and a mismatch between the `tenantid` claim and the issuer |
 | 🔗 **Request ↔ Response** ⭐ | Request ID = InResponseTo; request Issuer = Audience; request ACS URL = Destination; same tenant; NameID format and sign-in method as asked; RelayState round trip; clock order |
+| 📜 **Certificates (Entra ↔ app)** ⭐ *(with `-AppCertFile` / `-MetadataFile`)* | The app trusts the signing certificate; the signature verifies with the **app's** certificate; app certificate expiry; metadata entityID = Issuer; the signing certificate is in the metadata; the request went to Entra's Login URL; Entra publishes a renewal certificate the app doesn't have yet |
 | 🌐 **App side** *(HAR)* | Entra's form vs. the ACS POST (identical?); whether the browser POSTed at all; the app's HTTP status; redirect chain and the page it landed on; app error text; session cookie flags (SameSite / Secure); **login loop**; app server clock (HTTP Date) |
 | 🏁 **Verdict** ⭐ | Which step broke, and the values to confirm against the app (or PASS / FAIL with `-Expected...`) |
 
@@ -427,6 +459,10 @@ The scripts show whether **Entra's token is good**. If it is, and the app still 
 | 🔗 `Request ID = InResponseTo` FAIL | The request and response come from different sign-ins. Copy both from the **same** login. |
 | ✍ `Signature ... INVALID` | The response was changed or cut off. Copy it again with **Copy value**, or check for a proxy that rewrites it. |
 | 📜 `Cert expiry` FAIL / WARN, or `Thumbprint = expected` FAIL | Renew under **Entra > SAML Certificates**, upload the new certificate to the app, then make it active. |
+| 📜 `App trusts signing cert` / `Sig on <Assertion> w/ app cert` FAIL | The app has an old or wrong certificate (often after a renewal in Entra). Download **Certificate (Base64)** from Entra > SAML Certificates and upload it to the app. |
+| 📜 `App missing Entra cert` WARN | Entra publishes a second (renewal) certificate. Add it to the app **before** making it active in Entra. |
+| 🗂 `Metadata entityID = Issuer` / `Signing cert in metadata` FAIL | The metadata file is old or from another tenant or app. Download it again from this app's **SAML Certificates**. |
+| 📨 `-Request` gives "Request decodes FAIL" | Use `-RequestFile .\samlrequest.txt` (or `-Request` with the file name). After `-RequestFile`, always give the file name. |
 | ⏰ `Valid when issued` FAIL, or `Clocks` / `Server clock` WARN | Fix the clock on the app server (NTP). |
 | 👥 `Group overage` WARN | Filter the group claim to **Groups assigned to the application**. |
 | 🔒 `Assertion: Encrypted` | Token encryption is on, so only the app can read the assertion. Turn it off temporarily to inspect. |
@@ -479,7 +515,7 @@ Remove-Item .\test-nopost.har
 > [!CAUTION]
 > A **SAMLResponse** or a **HAR** file is a **live login pass**. It also holds the user's name, email address and tenant ID.
 
-- 🚫 **Don't commit them.** The [`.gitignore`](.gitignore) already blocks `*.har`, `samlresponse*` / `samlrequest*` files, `saml-replay*.html`, the export files (`saml-report*/`, `report.txt`, `saml-request*.xml`, `saml-response*.xml`), certificates and keys.
+- 🚫 **Don't commit them.** The [`.gitignore`](.gitignore) already blocks `*.har`, `samlresponse*` / `samlrequest*` files, `saml-replay*.html`, the export files (`saml-report*/`, `report.txt`, `saml-request*.xml`, `saml-response*.xml`), certificates and keys (`*.cer`, `*.pem`, …), and Entra metadata files (`*metadata*.xml`, `entra-*.xml`).
 - 🚫 **Don't paste them** into chat tools, tickets or websites. To share a report, use `-Redact`.
 - 🧹 **Delete them** when you have finished troubleshooting.
 - 🔒 The scripts make **no network calls**; everything stays on your machine.
