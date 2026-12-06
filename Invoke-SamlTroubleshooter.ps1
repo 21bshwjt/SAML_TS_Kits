@@ -32,6 +32,7 @@
 
 .PARAMETER Request
   Same as -RequestFile, but the URL or value is passed directly on the command line.
+  A file name works here too (e.g. -Request .\samlrequest.txt).
 
 .PARAMETER Acs
   Part of the ACS URL (e.g. 'saml/acs') to pick one app when the HAR holds more than one SAML sign-in.
@@ -44,6 +45,18 @@
 
 .PARAMETER ExpectedThumbprint
   Optional. Thumbprint of the Entra signing certificate uploaded to the APP.
+
+.PARAMETER AppCertFile
+  Optional. The Entra signing certificate the APP trusts, exported from the app's SAML settings:
+  .cer (DER or Base64), .pem, plain Base64 text, or the Entra metadata XML the app imported.
+  The script checks it is the certificate Entra signed with, and verifies the response's signature
+  with it - exactly what the app does - which catches a certificate rollover the app missed.
+
+.PARAMETER MetadataFile
+  Optional. Entra's federation metadata XML for the app (Enterprise app > Single sign-on >
+  SAML Certificates > Federation Metadata XML > Download). Lists the signing certificates Entra
+  publishes, and is compared with the response and with -AppCertFile. The script stays offline:
+  download the file yourself.
 
 .PARAMETER ExportFolder
   Optional. Writes report.txt and the decoded saml-request.xml / saml-response.xml to this folder.
@@ -64,6 +77,8 @@
   pwsh -File .\Invoke-SamlTroubleshooter.ps1 -RequestFile .\samlrequest.txt
 .EXAMPLE
   pwsh -File .\Invoke-SamlTroubleshooter.ps1 -RequestFile .\samlrequest.txt -ResponseFile .\samlresponse.txt
+.EXAMPLE
+  pwsh -File .\Invoke-SamlTroubleshooter.ps1 -HarFile .\login.har -AppCertFile .\app-idp-cert.cer -MetadataFile .\entra-metadata.xml
 
 .NOTES
   A HAR / SAMLResponse is a live login pass with personal data. Don't commit it or paste it online.
@@ -78,6 +93,8 @@ param(
   [string]$ExpectedEntityId = '',
   [string]$ExpectedAcsUrl = '',
   [string]$ExpectedThumbprint = '',
+  [string]$AppCertFile = '',
+  [string]$MetadataFile = '',
   [string]$ExportFolder = '',
   [switch]$Redact
 )
@@ -213,6 +230,37 @@ function Read-AuthnRequest([string]$xmlText) {
     AuthnCtx     = @($r.SelectNodes("*[local-name()='RequestedAuthnContext']/*[local-name()='AuthnContextClassRef']") | ForEach-Object { $_.get_InnerText().Trim() })
     Signed       = [bool]$r.SelectSingleNode("*[local-name()='Signature']")
   }
+}
+
+# ---------- Certificate helpers ----------
+# Loads every certificate in a file: DER .cer, PEM, plain Base64, or an XML (metadata) with <X509Certificate> elements
+function Read-CertFile([string]$path) {
+  if (-not (Test-Path -LiteralPath $path)) { throw "File not found: $path" }
+  $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).ProviderPath)
+  $text  = [Text.Encoding]::UTF8.GetString($bytes)
+  $b64s  = @()
+  if ($text -match '<[^>]*X509Certificate') {
+    $b64s = @([regex]::Matches($text, '(?s)<(?:[\w-]+:)?X509Certificate>(.*?)</(?:[\w-]+:)?X509Certificate>') | ForEach-Object { $_.Groups[1].Value })
+  } elseif ($text -match '-----BEGIN CERTIFICATE-----') {
+    $b64s = @([regex]::Matches($text, '(?s)-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----') | ForEach-Object { $_.Groups[1].Value })
+  } elseif ($text.Trim() -match '^[A-Za-z0-9+/=\s]+$') {
+    $b64s = @($text)
+  }
+  $list = [Collections.Generic.List[object]]::new()
+  if ($b64s.Count) {
+    foreach ($b in $b64s) {
+      try { $list.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String(($b -replace '\s', '')))) } catch { }
+    }
+  } else {
+    try { $list.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)) } catch { }
+  }
+  if ($list.Count -eq 0) { throw "No certificate found in $path (expected .cer, .pem, Base64, or metadata XML)" }
+  return @($list | Group-Object Thumbprint | ForEach-Object { $_.Group[0] })
+}
+function Format-Cert($c) {
+  $days = [int]($c.NotAfter - (Get-Date)).TotalDays
+  $subj = $c.Subject -replace '^CN=', ''
+  return ("{0}  {1}  expires {2:yyyy-MM-dd} ({3} days)" -f $c.Thumbprint, $subj, $c.NotAfter, $days)
 }
 
 # ---------- HAR helpers ----------
@@ -443,7 +491,13 @@ function Read-InputFile([string]$path) {
 
 $script:inputNotes = @()
 if ($RequestFile) { $reqs = @($reqs) + (New-RequestInput (Read-InputFile $RequestFile) $RequestFile) }
-if ($Request)     { $reqs = @($reqs) + (New-RequestInput $Request '-Request') }
+if ($Request) {
+  # -Request also accepts a file name (e.g. -Request .\samlrequest.txt), same as -RequestFile
+  $isFile = $false
+  try { $isFile = ($Request.Length -lt 260) -and (Test-Path -LiteralPath $Request -PathType Leaf) } catch { }
+  if ($isFile) { $reqs = @($reqs) + (New-RequestInput (Read-InputFile $Request) $Request) }
+  else         { $reqs = @($reqs) + (New-RequestInput $Request '-Request') }
+}
 
 $respRaw = ''
 if ($ResponseFile) {
@@ -555,7 +609,9 @@ if ($HarFile) {
 Section 'SAML request (app -> Entra, step 3)' 'Request'
 $q = $null
 if (-not $reqView) {
-  if ($inResp) {
+  if ($inResp -and -not $HarFile) {
+    Info 'Request' "not given (the response answers request ID $inResp) - add -RequestFile .\samlrequest.txt to check and compare it"
+  } elseif ($inResp) {
     Warn 'Request' "not captured (response answers request ID $inResp)" "Start the capture BEFORE opening the app, with 'Preserve log' on"
   } elseif ($x) {
     Info 'Request' 'none - IdP-initiated sign-in (started from My Apps / Entra)'
@@ -659,6 +715,7 @@ if ($form -and $form.RequestId) {
 # =====================================================================
 Section 'SAML response (Entra -> app, step 5)' 'Response'
 $asrt = $null; $audience = ''; $dest = ''; $recip = ''; $tenant = ''; $thumbs = @()
+$sigInfo = @()   # each signature in the response, with the certificate it carries (for the Entra <-> app check)
 $tIss = $null; $tBef = $null; $tAft = $null; $nameIdFmt = ''; $authCtx = ''
 
 if (-not $x) {
@@ -774,6 +831,7 @@ if (-not $x) {
       if ($days -gt 0 -and $days -lt 60) { Warn 'Cert expiring soon' "$days days" "Add the new cert in the app before activating it in Entra" }
       $thumbs += $cert.Thumbprint
     }
+    $sigInfo += [pscustomobject]@{ El = $sig; Where = $parent.LocalName; Cert = $cert; Valid = $valid }
   }
   if ($sigs.Count -gt 0 -and -not ($sigs | Where-Object { $_.ParentNode.LocalName -eq 'Assertion' })) {
     Info 'Signed part' 'Response only (assertion not signed) - fine if the app expects this'
@@ -875,6 +933,112 @@ if (-not $x) {
 # =====================================================================
 #  7. App side
 # =====================================================================
+# =====================================================================
+#  6b. Certificates: Entra (what signed the response / metadata) <-> app (what it trusts)
+# =====================================================================
+if ($AppCertFile -or $MetadataFile) {
+  Section 'Certificates (Entra <-> app)' 'Cert'
+
+  # The certificate Entra actually signed with (assertion signature first)
+  $signer = $sigInfo | Where-Object { $_.Cert -and $_.Where -eq 'Assertion' } | Select-Object -First 1
+  if (-not $signer) { $signer = $sigInfo | Where-Object { $_.Cert } | Select-Object -First 1 }
+  $entraCert = if ($signer) { $signer.Cert } else { $null }
+  if ($entraCert) { Info 'Entra signed with' (Format-Cert $entraCert) }
+  elseif ($x) { Info 'Entra signed with' 'no certificate in the response signature' }
+  else { Info 'Entra signed with' 'unknown - no response given (add -HarFile or -ResponseFile)' }
+
+  # ---- Entra's federation metadata: what Entra publishes ----
+  $mdCerts = @()
+  if ($MetadataFile) {
+    $md = $null
+    try { $md = New-SamlXml ([IO.File]::ReadAllText((Resolve-Path -LiteralPath $MetadataFile).ProviderPath).TrimStart([char]0xFEFF)) }
+    catch { Check 'Metadata reads' $_.Exception.Message $false 'Download the Federation Metadata XML again from Entra > Single sign-on > SAML Certificates' }
+    if ($md) {
+      $mdEntity = Val "/*/@entityID" $md
+      Info 'Metadata' "$MetadataFile  (entityID $mdEntity)"
+      if ($issuer) {
+        Check 'Metadata entityID = Issuer' $mdEntity ($mdEntity -eq $issuer) "The metadata is from a different tenant than the response - download it from this tenant's app"
+      }
+      $sso = @($md.SelectNodes("//*[local-name()='IDPSSODescriptor']/*[local-name()='SingleSignOnService']/@Location") | ForEach-Object { $_.get_Value() } | Select-Object -Unique)
+      $rq = if ($req) { $req.Req } elseif ($reqView) { $reqView.Req } else { $null }
+      if ($rq -and $rq.Destination -and $sso.Count) {
+        $okSso = @($sso | Where-Object { $_ -ieq $rq.Destination }).Count -gt 0
+        if ($okSso) { Check 'Request sent to SSO URL' $rq.Destination $true $null }
+        else { Warn 'Request sent to SSO URL' "$($rq.Destination) is not in the metadata ($($sso -join ', '))" "Set the app's IdP sign-in URL to the Login URL from Entra's SAML settings" }
+      }
+      $nodes = @($md.SelectNodes("//*[local-name()='IDPSSODescriptor']/*[local-name()='KeyDescriptor'][not(@use) or @use='signing']//*[local-name()='X509Certificate']"))
+      if ($nodes.Count -eq 0) { $nodes = @($md.SelectNodes("//*[local-name()='X509Certificate']")) }
+      foreach ($n in $nodes) {
+        try { $mdCerts += [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String(($n.get_InnerText() -replace '\s', ''))) } catch { }
+      }
+      $mdCerts = @($mdCerts | Group-Object Thumbprint | ForEach-Object { $_.Group[0] })
+      foreach ($c in $mdCerts) {
+        $tag = if ($entraCert -and $c.Thumbprint -eq $entraCert.Thumbprint) { '  <- signed this response' } else { '' }
+        Info 'Entra publishes' ((Format-Cert $c) + $tag)
+        if ($c.NotAfter -lt (Get-Date)) { Warn 'Metadata cert expired' $c.Thumbprint 'Remove expired certificates in Entra > SAML Certificates' }
+      }
+      if ($entraCert -and $mdCerts.Count) {
+        Check 'Signing cert in metadata' $entraCert.Thumbprint ([bool]($mdCerts | Where-Object { $_.Thumbprint -eq $entraCert.Thumbprint })) "The response was signed with a certificate this metadata doesn't list - the metadata is old or from another app/tenant"
+      }
+      if ($mdCerts.Count -gt 1) {
+        Info 'Rollover' "Entra publishes $($mdCerts.Count) signing certificates - the app should trust all of them until the rollover is finished"
+      }
+    }
+  }
+
+  # ---- The app: what it trusts ----
+  if ($AppCertFile) {
+    $appCerts = @()
+    try { $appCerts = @(Read-CertFile $AppCertFile) }
+    catch { Check 'App cert reads' $_.Exception.Message $false "Export Entra's certificate from the app's SAML settings as .cer / .pem / Base64, or give the metadata XML the app imported" }
+    $appHasSigner = $entraCert -and ($appCerts | Where-Object { $_.Thumbprint -eq $entraCert.Thumbprint })
+    foreach ($c in $appCerts) {
+      Info 'App trusts' (Format-Cert $c)
+      if ($c.NotAfter -lt (Get-Date)) {
+        $exp = "$($c.Thumbprint) expired $('{0:yyyy-MM-dd}' -f $c.NotAfter)"
+        # An expired spare next to the active certificate doesn't break sign-in; an expired only-cert does
+        if ($appHasSigner) { Warn 'App cert expired' $exp 'Remove this old certificate from the app' }
+        else { Check 'App cert expiry' $exp $false 'Upload the current Entra signing certificate to the app' }
+      }
+    }
+    if ($appCerts.Count) {
+      if ($entraCert) {
+        $has = [bool]($appCerts | Where-Object { $_.Thumbprint -eq $entraCert.Thumbprint })
+        Check 'App trusts signing cert' $entraCert.Thumbprint $has "The app has a different certificate than the one Entra signs with - upload Entra's active certificate (SAML Certificates > Certificate (Base64)) to the app"
+
+        # Verify each signature with the APP's certificate(s), the way the app does (it ignores the cert inside the response)
+        foreach ($si in $sigInfo) {
+          $okApp = $false
+          foreach ($c in $appCerts) {
+            try {
+              $sx = [Security.Cryptography.Xml.SignedXml]::new($x)
+              $sx.LoadXml($si.El)
+              if ($sx.CheckSignature($c, $true)) { $okApp = $true; break }
+            } catch { }
+          }
+          $hint = if ($si.Valid) { "Valid with Entra's certificate but not with the app's: a certificate rollover the app missed. Upload Entra's active certificate to the app" } else { "The signature is broken in the response itself (see Signature above)" }
+          Check "Sig on <$($si.Where)> w/ app cert" $(if ($okApp) { 'valid' } else { 'INVALID' }) $okApp $hint
+        }
+      }
+      if ($mdCerts.Count) {
+        foreach ($c in $appCerts) {
+          if (-not ($mdCerts | Where-Object { $_.Thumbprint -eq $c.Thumbprint })) {
+            Warn 'App cert not in metadata' $c.Thumbprint "Entra no longer publishes this certificate (old, deleted, or from another app/tenant) - replace it in the app"
+          }
+        }
+        foreach ($c in $mdCerts) {
+          $isSigner = $entraCert -and $c.Thumbprint -eq $entraCert.Thumbprint
+          if (-not $isSigner -and -not ($appCerts | Where-Object { $_.Thumbprint -eq $c.Thumbprint })) {
+            Warn 'App missing Entra cert' $c.Thumbprint "Entra also publishes this certificate. Add it to the app BEFORE making it active in Entra, or sign-ins break at the switch"
+          }
+        }
+      }
+    }
+  } else {
+    Info 'App cert' "add -AppCertFile (Entra's certificate exported from the app) to check the app trusts the right one"
+  }
+}
+
 Section 'App side (steps 6-7)' 'App'
 if (-not $HarFile) {
   Info 'App side' 'needs -HarFile'
@@ -991,6 +1155,7 @@ $areaText = [ordered]@{
   'Request'  = "The app's SAML request is wrong (see SAML request)"
   'Response' = "Entra's SAML response has a problem (see SAML response)"
   'Match'    = "The response doesn't match what the app asked for (see Request <-> Response)"
+  'Cert'     = "Certificate mismatch: the app's certificate or the metadata doesn't match what Entra signs with (see Certificates)"
   'App'      = 'Entra did its part; the problem is between the browser and the app (see App side)'
   'Flow'     = 'The capture is incomplete (see Login timeline)'
 }
@@ -1040,8 +1205,8 @@ if ($x) {
   if ($dest)     { Out-Line ("  ACS URL     {0,-55} = app's Reply URL" -f $dest) 'White' }
   foreach ($t in $thumbs) { Out-Line ("  Thumbprint  {0,-55} = Entra > Single sign-on > SAML Certificates" -f $t) 'White' }
   if ($tenant)   { Out-Line ("  Tenant      {0,-55} = your Entra tenant ID" -f $tenant) 'White' }
-  if (-not ($ExpectedEntityId -or $ExpectedAcsUrl -or $ExpectedThumbprint)) {
-    Out-Line "  Tip: pass -ExpectedEntityId / -ExpectedAcsUrl / -ExpectedThumbprint to check these automatically." 'DarkGray'
+  if (-not ($ExpectedEntityId -or $ExpectedAcsUrl -or $ExpectedThumbprint -or $AppCertFile)) {
+    Out-Line "  Tip: pass -ExpectedEntityId / -ExpectedAcsUrl / -AppCertFile (or -ExpectedThumbprint) to check these automatically." 'DarkGray'
   }
 }
 
