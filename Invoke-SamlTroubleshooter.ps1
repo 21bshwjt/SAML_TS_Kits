@@ -311,6 +311,23 @@ function Get-RedirectChain([int]$start) {
   }
   return $hops.ToArray()
 }
+# Classifies where a redirect goes: 'idp' (back to Entra = rejected / session lost), 'error' (an error page), or '' (normal).
+# Only the URL's PATH and its error-style query keys count - words inside parameters such as
+# continue=/returnUrl= are ignored, and login/signin/authorize/sso are normal steps for many apps.
+function Get-UrlVerdict([string]$url) {
+  if (-not $url) { return '' }
+  if ($url -match $idpPattern -or $url -match '[?&]SAMLRequest=') { return 'idp' }
+  $path = $url; $query = ''
+  try {
+    $u = [Uri]$url
+    if ($u.IsAbsoluteUri) { $path = $u.AbsolutePath; $query = $u.Query }
+    else { $parts = $url -split '\?', 2; $path = $parts[0]; if ($parts.Count -gt 1) { $query = '?' + $parts[1] } }
+  } catch { }
+  if ($path -match '(?i)(^|[/_.-])(error|errors|denied|access-?denied|forbidden|unauthori[sz]ed|fail|failed|failure|invalid|reject|rejected|exception|oops|problem)([/_.-]|$)') { return 'error' }
+  if ($query -match '(?i)[?&](error|error_code|errorcode|error_description|err|errormessage)=') { return 'error' }
+  return ''
+}
+
 function Find-AppError([string]$body) {
   if (-not $body) { return '' }
   $plain = ($body -replace '(?is)<(script|style)[^>]*>.*?</\1>', ' ' -replace '<[^>]+>', ' ') -replace '\s+', ' '
@@ -1062,34 +1079,61 @@ if (-not $HarFile) {
   $s   = [int]$pe.response.status
   $loc = Get-Header $pe.response 'location' | Select-Object -First 1
   Info 'ACS POST' "$($post.Url) (#$($post.Index))"
+  # Judge the ACS reply by WHERE it sends the user, not by words in the URL:
+  #   2xx                         -> accepted (a page or a form that continues the sign-in)
+  #   3xx to the app / its own IdP-style login steps (e.g. Atlassian /login/authorize) -> accepted
+  #   3xx back to Entra           -> rejected or session lost
+  #   3xx to an error page        -> rejected
+  #   4xx / 5xx                   -> the app errored
+  $appFailed = $false
   if ($s -ge 200 -and $s -lt 300) {
     Check 'App accepted (HTTP)' "$s $($pe.response.statusText)" $true $null
   } elseif ($s -ge 300 -and $s -lt 400) {
-    $toError = $loc -match '(?i)error|denied|fail|login|signin|sso|saml'
-    Check 'App accepted (HTTP)' "$s -> $loc" (-not $toError) "Redirected to an error/login page - the app rejected the assertion or the user isn't authorized"
+    $locAbs = $loc
+    try { if ($loc) { $locAbs = [Uri]::new([Uri][string]$post.Url, $loc).AbsoluteUri } } catch { }
+    $v = Get-UrlVerdict $locAbs
+    if ($v -eq 'idp') {
+      $appFailed = $true
+      Check 'App accepted (HTTP)' "$s -> $(Short $loc 100)" $false "The app sent you straight back to Entra - it rejected the response or didn't keep the session (see Login loop)"
+    } elseif ($v -eq 'error') {
+      $appFailed = $true
+      Check 'App accepted (HTTP)' "$s -> $(Short $loc 100)" $false "Redirected to an error page - the app rejected the assertion or the user isn't authorized in the app"
+    } else {
+      Check 'App accepted (HTTP)' "$s redirect -> $(Short $loc 100)" $true $null
+    }
   } elseif ($s -eq 0) {
     Warn 'App accepted (HTTP)' 'no reply recorded' "The request was cancelled or blocked (status 0) - check the browser console"
   } else {
+    $appFailed = $true
     Check 'App accepted (HTTP)' "$s $($pe.response.statusText)" $false "The app errored handling the assertion - read its server log, and the error text below"
   }
 
-  # Where the redirects ended up
+  # Where the redirects ended up (the final word on success when the whole chain is in the HAR)
+  $lastBad = $false
   if ($chain.Count) {
     $last = $chain[-1]
     $hopsTxt = ($chain | ForEach-Object { "$($_.Status) $(Short $_.Url 50)" }) -join '  ->  '
     Info 'Redirects' $hopsTxt
+    $backToIdp = @($chain | Where-Object { $_.Index -ge 0 -and (Get-UrlVerdict $_.Url) -eq 'idp' }).Count -gt 0
     if ($last.Index -ge 0) {
       $ls = [int]$last.Status
-      $lastBad = $ls -ge 400 -or $last.Url -match '(?i)error|denied|fail'
-      Check 'Landed on' "$ls $(Short $last.Url 70)" (-not $lastBad) "The sign-in ended on an error page - the app's reason is in its log or the page below"
+      $lv = Get-UrlVerdict $last.Url
+      $lastBad = $ls -ge 400 -or $lv -eq 'error' -or $backToIdp
+      $why = if ($backToIdp) { "The redirects led back to Entra - the app didn't accept the sign-in or lost the session (see Login loop)" }
+             else { "The sign-in ended on an error page - the app's reason is in its log or the page below" }
+      if ($appFailed) { Info 'Landed on' "$ls $(Short $last.Url 70)" }   # already reported above
+      else { Check 'Landed on' "$ls $(Short $last.Url 70)" (-not $lastBad) $why }
+    } else {
+      Info 'Landed on' "not in the HAR - can't follow the redirects (saved with a filter?)"
     }
   }
 
   # App's own error text (ACS reply, or the error page it ended on)
-  $errText = Find-AppError $post.Body
+  $errText = ''
+  if ($appFailed -or $s -lt 300) { $errText = Find-AppError $post.Body }
   if (-not $errText -and $chain.Count -and $chain[-1].Index -ge 0) {
     $le = $entries[$chain[-1].Index]
-    if ([int]$le.response.status -ge 400 -or [string]$le.request.url -match '(?i)error|denied|fail') { $errText = Find-AppError (Get-Body $le) }
+    if ($lastBad) { $errText = Find-AppError (Get-Body $le) }
   }
   if ($errText) { Warn 'App error text' $errText "This is the app's own message - map it to the matching check above" }
   else { Info 'App error text' 'none found (the reason may only be in the app server log)' }
