@@ -35,11 +35,11 @@
   (DevTools > POST acs row > Payload > right-click SAMLResponse > Copy value).
 
 .EXAMPLE
-  pwsh -File .\Check-SamlResponse.ps1
+  pwsh -File .\Check-SamlResponse_HAR.ps1
 .EXAMPLE
-  pwsh -File .\Check-SamlResponse.ps1 -ResponseFile .\samlresponse.txt
+  pwsh -File .\Check-SamlResponse_HAR.ps1 -ResponseFile .\samlresponse.txt
 .EXAMPLE
-  pwsh -File .\Check-SamlResponse.ps1 -HarFile .\login.har
+  pwsh -File .\Check-SamlResponse_HAR.ps1 -HarFile .\login.har
 
 .NOTES
   A SAMLResponse (and a HAR) is a live login pass. Don't commit them or paste them online.
@@ -48,7 +48,7 @@
     1. Open DevTools (F12) > Network. Tick 'Preserve log'.
     2. Do the login (in an InPrivate window so you start signed out).
     3. Right-click any row > 'Save all as HAR with content'. Save as login.har.
-    4. Run:  pwsh -File .\Check-SamlResponse.ps1 -HarFile .\login.har
+    4. Run:  pwsh -File .\Check-SamlResponse_HAR.ps1 -HarFile .\login.har
 #>
 param(
   [string]$ResponseFile = '',
