@@ -4,9 +4,18 @@
 *.har.json
 samlresponse*.txt
 samlresponse*.xml
+samlrequest*.txt
+samlrequest*.xml
 saml-replay*.html
 *.saml
 captures/
+
+# ---- Invoke-SamlTroubleshooter.ps1 -ExportFolder output ----
+# report.txt + decoded saml-request.xml / saml-response.xml (user data, live token)
+saml-report*/
+saml-request*.xml
+saml-response*.xml
+report.txt
 
 # ---- Certificates / keys ----
 *.cer
