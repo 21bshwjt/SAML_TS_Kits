@@ -120,7 +120,7 @@ function Out-Line([string]$text = '', [string]$color = 'Gray') {
   Write-Host $text -ForegroundColor $color
   $script:lines.Add($text)
 }
-function Section([string]$title, [string]$area) {
+function Write-SamlSection([string]$title, [string]$area) {
   $script:area = $area
   Out-Line ''
   Out-Line "---- $title ----" 'Cyan'
@@ -577,7 +577,7 @@ foreach ($n in $script:inputNotes) { Warn 'Input' $n $null }
 if ($Redact) { Info 'Redact' 'on - user values are masked' }
 
 if ($HarFile) {
-  Section 'Login timeline' 'Flow'
+  Write-SamlSection 'Login timeline' 'Flow'
   if ($entries.Count -and $withBody -eq 0) {
     Warn 'HAR content' 'no response bodies saved' "Save with 'Save all as HAR WITH CONTENT' - without it Entra errors and Entra's response page can't be read"
   }
@@ -623,7 +623,7 @@ if ($HarFile) {
 # =====================================================================
 #  3. SAML request (app -> Entra)
 # =====================================================================
-Section 'SAML request (app -> Entra, step 3)' 'Request'
+Write-SamlSection 'SAML request (app -> Entra, step 3)' 'Request'
 $q = $null
 if (-not $reqView) {
   if ($inResp -and -not $HarFile) {
@@ -685,7 +685,7 @@ if ($issuers.Count -gt 1) {
 # =====================================================================
 #  4. Entra ID
 # =====================================================================
-Section 'Entra ID (step 4)' 'Entra'
+Write-SamlSection 'Entra ID (step 4)' 'Entra'
 $successIndex = -1
 if ($post) { $successIndex = $post.Index } elseif ($form) { $successIndex = $form.Index }
 if (-not $HarFile) {
@@ -730,7 +730,7 @@ if ($form -and $form.RequestId) {
 # =====================================================================
 #  5. SAML response
 # =====================================================================
-Section 'SAML response (Entra -> app, step 5)' 'Response'
+Write-SamlSection 'SAML response (Entra -> app, step 5)' 'Response'
 $asrt = $null; $audience = ''; $dest = ''; $recip = ''; $tenant = ''; $thumbs = @()
 $sigInfo = @()   # each signature in the response, with the certificate it carries (for the Entra <-> app check)
 $tIss = $null; $tBef = $null; $tAft = $null; $nameIdFmt = ''; $authCtx = ''
@@ -861,7 +861,7 @@ if (-not $x) {
 
   # Claims
   if ($asrt) {
-    Section 'Claims' 'Response'
+    Write-SamlSection 'Claims' 'Response'
     $attrs = @($asrt.SelectNodes(".//*[local-name()='Attribute']"))
     if ($attrs.Count -eq 0) { Info 'Claims' 'None - only NameID was sent' }
     $roles = @(); $groups = @(); $overage = $false; $claimTenant = ''
@@ -900,7 +900,7 @@ if (-not $x) {
 # =====================================================================
 #  6. Request <-> Response
 # =====================================================================
-Section 'Request <-> Response' 'Match'
+Write-SamlSection 'Request <-> Response' 'Match'
 if (-not $x) {
   Info 'Compare' 'no response to compare'
 } elseif ($req -and $req.Req) {
@@ -954,7 +954,7 @@ if (-not $x) {
 #  6b. Certificates: Entra (what signed the response / metadata) <-> app (what it trusts)
 # =====================================================================
 if ($AppCertFile -or $MetadataFile) {
-  Section 'Certificates (Entra <-> app)' 'Cert'
+  Write-SamlSection 'Certificates (Entra <-> app)' 'Cert'
 
   # The certificate Entra actually signed with (assertion signature first)
   $signer = $sigInfo | Where-Object { $_.Cert -and $_.Where -eq 'Assertion' } | Select-Object -First 1
@@ -1056,7 +1056,7 @@ if ($AppCertFile -or $MetadataFile) {
   }
 }
 
-Section 'App side (steps 6-7)' 'App'
+Write-SamlSection 'App side (steps 6-7)' 'App'
 if (-not $HarFile) {
   Info 'App side' 'needs -HarFile'
 } elseif ($notSent) {
@@ -1193,7 +1193,7 @@ if (-not $HarFile) {
 # =====================================================================
 #  8. Verdict
 # =====================================================================
-Section 'Verdict' 'Verdict'
+Write-SamlSection 'Verdict' 'Verdict'
 $areaText = [ordered]@{
   'Entra'    = 'Entra ID refused the sign-in (see Entra ID / Status)'
   'Request'  = "The app's SAML request is wrong (see SAML request)"
