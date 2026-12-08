@@ -15,7 +15,7 @@
 [![Forks](https://img.shields.io/github/forks/21bshwjt/SAML_TS_Kits?style=social)](https://github.com/21bshwjt/SAML_TS_Kits/network/members)
 [![LinkedIn](https://img.shields.io/badge/LinkedIn-Follow_me-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/in/bshwjt/)
 
-[Quick start](#quick-start) · [Sample output](#sample-output) · [How it works](#how-it-works) · [What gets checked](#checks) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Sample output](#sample-output) · [How it works](#how-it-works) · [Sign-in flows](AUTH-FLOWS.md) · [What gets checked](#checks) · [Troubleshooting](#troubleshooting)
 
 </div>
 
@@ -28,6 +28,7 @@
 - ✨ [Features](#features)
 - 🖥 [Sample output](#sample-output)
 - 🏗 [How it works](#how-it-works)
+- 🔀 [Sign-in flows: direct, IdP-initiated, chained via Okta](AUTH-FLOWS.md) *(separate page)*
 - 📋 [Prerequisites](#prerequisites)
 - 🚀 [Quick start](#quick-start)
 - 🎥 [Step 1 · Capture the login](#step-1)
@@ -208,6 +209,9 @@ flowchart LR
 | 🧪 `Check-SamlResponse_HAR.ps1` | A **HAR** | A shorter report: the response plus the app side. |
 | 🧪 `Check-SamlResponse.ps1` | SAMLResponse from the **clipboard** or a **file** | A quick check of just the token Entra issued. |
 
+> [!TIP]
+> 🔀 **App behind Okta or another proxy IdP?** (for example Palo Alto CLM) See **[Sign-in flows](AUTH-FLOWS.md)**: diagrams of the direct, IdP-initiated and chained flows, a table of how they differ, and how the output marks a chained sign-in.
+
 > [!NOTE]
 > All scripts are **read-only and offline**. They don't call Entra, Microsoft Graph or the app; they only read what you give them.
 
@@ -364,6 +368,7 @@ On Windows PowerShell 5.1, use `powershell -File ...` in place of `pwsh -File ..
 | 🔴 `[FAIL]` | Broken. The yellow `->` line under it says what to change. |
 | 🟡 `[WARN]` | Works, but should be fixed, or worth a look (for example, an earlier failed attempt, SHA-1, a certificate that expires soon). |
 | ⚪ `[INFO]` | Context only. |
+| 🟣 `[CHAIN]` | Only for an app behind a proxy IdP such as Okta: an expected difference, never a failure. See [Sign-in flows](AUTH-FLOWS.md#output). |
 
 The **Verdict** at the end names the step that broke:
 
@@ -529,6 +534,7 @@ Remove-Item .\test-nopost.har
  ┣ 📜 Check-SamlResponse_HAR.ps1      # 🧪 response + app side from a HAR
  ┣ 📜 Check-SamlResponse.ps1          # 🧪 one SAMLResponse (clipboard or file)
  ┣ 📜 .gitignore                      # 🛡 keeps captures, exports, certificates and keys out of git
+ ┣ 📜 AUTH-FLOWS.md                   # 🔀 sign-in flows (direct, IdP-initiated, chained via Okta) with diagrams
  ┗ 📜 README.md
 ```
 
