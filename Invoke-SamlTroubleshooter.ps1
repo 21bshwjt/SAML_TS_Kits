@@ -106,6 +106,7 @@ catch { Add-Type -AssemblyName System.Security }
 $dsig = 'http://www.w3.org/2000/09/xmldsig#'
 $inv  = [Globalization.CultureInfo]::InvariantCulture
 $idpPattern = '(?i)^https://(login\.microsoftonline\.(com|us)|login\.microsoft\.com|login\.windows\.net|login\.partner\.microsoftonline\.cn|login\.chinacloudapi\.cn)/'
+$entraIssuerPattern = '^https://sts\.windows\.net/[0-9a-fA-F-]{36}/$'
 
 # =====================================================================
 #  Output helpers
@@ -139,6 +140,8 @@ function Warn($name, $msg, $hint) {
   Hint $hint
 }
 function Info($name, $msg) { Out-Line ("[INFO] {0,-26} {1}" -f $name, $msg) 'Gray' }
+# Chained sign-in (app -> proxy IdP such as Okta -> Entra): expected differences, shown in Magenta; never a FAIL or WARN
+function Note($name, $msg) { Out-Line ("[CHAIN] {0,-25} {1}" -f $name, $msg) 'Magenta' }
 
 # Mask personal values when -Redact is on
 function Hide-Value([string]$s) {
@@ -230,6 +233,16 @@ function Read-AuthnRequest([string]$xmlText) {
     AuthnCtx     = @($r.SelectNodes("*[local-name()='RequestedAuthnContext']/*[local-name()='AuthnContextClassRef']") | ForEach-Object { $_.get_InnerText().Trim() })
     Signed       = [bool]$r.SelectSingleNode("*[local-name()='Signature']")
   }
+}
+
+# Issuer of a SAMLResponse value (the assertion's, else the response's); '' if it can't be read
+function Get-SamlIssuer([string]$value) {
+  try {
+    $d = New-SamlXml (ConvertFrom-SamlValue $value)
+    $a = $d.SelectSingleNode("//*[local-name()='Assertion']")
+    if ($a) { $i = Val "*[local-name()='Issuer']" $a; if ($i) { return $i } }
+    return (Val "/*/*[local-name()='Issuer']" $d)
+  } catch { return '' }
 }
 
 # ---------- Certificate helpers ----------
@@ -365,6 +378,7 @@ $entries = @(); $reqs = @(); $forms = @(); $posts = @(); $errs = @(); $appRedire
 $withBody = 0
 $responseText = ''; $respSource = ''
 $post = $null; $form = $null; $notSent = $false
+$proxy = $null   # set only for a chained sign-in: app -> proxy IdP (e.g. Okta) -> Entra
 
 if ($HarFile) {
   if (-not (Test-Path -LiteralPath $HarFile)) { throw "HAR file not found: $HarFile" }
@@ -470,6 +484,26 @@ if ($HarFile) {
   # Pick the response: the last ACS POST (the completed login), else Entra's form if it was never POSTed
   if ($posts.Count) {
     $post = $posts[-1]
+    # Chained sign-in (e.g. Palo Alto CLM: app -> Okta -> Entra -> Okta -> app): the HAR has POSTs issued by Entra
+    # AND by the proxy IdP. Check the Entra leg; the proxy -> app leg goes to 'Downstream'.
+    # Only when both kinds are present - with Entra POSTs only (the normal case) the pick above stands.
+    if ($posts.Count -gt 1) {
+      $byIssuer  = @($posts | ForEach-Object { [pscustomobject]@{ P = $_; Issuer = (Get-SamlIssuer $_.Value) } })
+      $fromEntra = @($byIssuer | Where-Object { $_.Issuer -match $entraIssuerPattern })
+      $fromOther = @($byIssuer | Where-Object { $_.Issuer -and $_.Issuer -notmatch $entraIssuerPattern })
+      if ($fromEntra.Count -and $fromOther.Count) {
+        $post = $fromEntra[-1].P
+        $down = @($fromOther | Where-Object { $_.P.Index -gt $post.Index })
+        if (-not $down.Count) { $down = $fromOther }
+        $pHost = ''; try { $pHost = ([Uri]$post.Url).Host } catch { }
+        $allIss = ($down | ForEach-Object { $_.Issuer }) -join ' '
+        $vendor = if ($allIss -match '(?i)okta\.com') { 'Okta' } elseif ($allIss -match '(?i)ping') { 'Ping' } elseif ($allIss -match '(?i)auth0') { 'Auth0' } else { 'proxy IdP' }
+        $proxy = [pscustomobject]@{
+          Vendor = $vendor; Host = $pHost; Name = $(if ($pHost) { "$vendor ($pHost)" } else { $vendor })
+          Posts  = @($down | ForEach-Object { $_.P }); Issuers = @($down | ForEach-Object { $_.Issuer } | Select-Object -Unique)
+        }
+      }
+    }
     $respSource = "ACS POST (HAR entry #$($post.Index))"
     $pn = Norm $post.Value
     $form = $forms | Where-Object { (Norm $_.Value) -eq $pn } | Select-Object -Last 1
@@ -571,6 +605,10 @@ if ($HarFile) {
   Info 'Found' ("{0} SAML request(s), {1} Entra error(s), {2} Entra response page(s), {3} ACS POST(s)" -f $reqs.Count, $errs.Count, $forms.Count, $posts.Count)
 }
 if ($respSource) { Info 'Response from' $respSource }
+if ($proxy) {
+  Note 'Chained sign-in' "app -> $($proxy.Name) -> Entra -> $($proxy.Vendor) -> app"
+  Note 'Checked below' "the Entra leg ($($proxy.Vendor) <-> Entra). The $($proxy.Vendor) -> app leg is in 'Downstream'"
+}
 $fileReq = $reqs | Where-Object { $_.Index -lt 0 } | Select-Object -Last 1
 if ($fileReq) { Info 'Request from' $fileReq.Url }
 foreach ($n in $script:inputNotes) { Warn 'Input' $n $null }
@@ -582,13 +620,29 @@ if ($HarFile) {
     Warn 'HAR content' 'no response bodies saved' "Save with 'Save all as HAR WITH CONTENT' - without it Entra errors and Entra's response page can't be read"
   }
   $events = @()
-  foreach ($a in $appRedirects) { $events += [pscustomobject]@{ I = $a.Index; T = $a.Time; S = '2. App -> Entra'; D = "$($a.Status) $(Short $a.Url 70)" } }
+  # Chained sign-in: steps of the proxy IdP <-> app leg are labelled 'P.' and shown in Magenta
+  $pPostIdx = @(); $pValues = @(); $pChainIdx = @()
+  if ($proxy) {
+    $pPostIdx = @($proxy.Posts | ForEach-Object { $_.Index })
+    $pValues  = @($proxy.Posts | ForEach-Object { Norm $_.Value })
+    foreach ($pp in $proxy.Posts) { $pChainIdx += @(Get-RedirectChain $pp.Index | Where-Object { $_.Index -ge 0 } | ForEach-Object { $_.Index }) }
+  }
+  foreach ($a in $appRedirects) {
+    $ev = [pscustomobject]@{ I = $a.Index; T = $a.Time; S = '2. App -> Entra'; D = "$($a.Status) $(Short $a.Url 70)"; C = 'White' }
+    if ($proxy) {
+      $al = Get-Header $entries[$a.Index].response 'location' | Select-Object -First 1
+      if ($al -notmatch $idpPattern) { $ev.S = "P. App -> $($proxy.Vendor)"; $ev.C = 'Magenta' }
+    }
+    $events += $ev
+  }
   foreach ($r in $reqs) {
     if ($r.Index -lt 0) { continue }
     $d = if ($r.Req) { "Issuer=$($r.Req.Issuer)  ID=$($r.Req.ID)" } else { "could not decode: $($r.ParseError)" }
-    $events += [pscustomobject]@{ I = $r.Index; T = $r.Time; S = "3. SAML request ($($r.Binding))"; D = $d }
+    $ev = [pscustomobject]@{ I = $r.Index; T = $r.Time; S = "3. SAML request ($($r.Binding))"; D = $d; C = 'White' }
+    if ($proxy -and $r.Url -notmatch $idpPattern) { $ev.S = "P. SAML request to $($proxy.Vendor)"; $ev.C = 'Magenta' }
+    $events += $ev
   }
-  foreach ($er in $errs) { $events += [pscustomobject]@{ I = $er.Index; T = $er.Time; S = '!  Entra error'; D = (Short $er.Message 90) } }
+  foreach ($er in $errs) { $events += [pscustomobject]@{ I = $er.Index; T = $er.Time; S = '!  Entra error'; D = (Short $er.Message 90); C = 'White' } }
   foreach ($f in $forms) {
     $d = ''
     try {
@@ -596,34 +650,41 @@ if ($HarFile) {
       $st = (Val "/*/*[local-name()='Status']/*[local-name()='StatusCode']/@Value" $fx) -replace '.*:', ''
       $d = "Status=$st  InResponseTo=$(Val '/*/@InResponseTo' $fx)  -> $(Short $f.Action 50)"
     } catch { $d = 'could not decode' }
-    $events += [pscustomobject]@{ I = $f.Index; T = $f.Time; S = '5. Entra sent SAMLResponse'; D = $d }
+    $ev = [pscustomobject]@{ I = $f.Index; T = $f.Time; S = '5. Entra sent SAMLResponse'; D = $d; C = 'White' }
+    if ($proxy -and $pValues -contains (Norm $f.Value)) { $ev.S = "P. $($proxy.Vendor) sent SAMLResponse"; $ev.C = 'Magenta' }
+    $events += $ev
   }
   foreach ($p in $posts) {
     $l = Get-Header $p.Entry.response 'location' | Select-Object -First 1
     $d = "$(Short $p.Url 60) -> $($p.Entry.response.status)"
     if ($l) { $d += " -> $(Short $l 40)" }
-    $events += [pscustomobject]@{ I = $p.Index; T = $p.Time; S = '6. POST to ACS'; D = $d }
+    $ev = [pscustomobject]@{ I = $p.Index; T = $p.Time; S = '6. POST to ACS'; D = $d; C = 'White' }
+    if ($proxy -and $pPostIdx -contains $p.Index) { $ev.S = 'P. POST to app ACS'; $ev.C = 'Magenta' }
+    $events += $ev
   }
   $chain = @()
   if ($post) {
     $chain = @(Get-RedirectChain $post.Index)
     foreach ($h in $chain) {
-      if ($h.Index -ge 0) { $events += [pscustomobject]@{ I = $h.Index; T = (ToTime $entries[$h.Index].startedDateTime); S = '7. App redirect'; D = "$($h.Status) $(Short $h.Url 70)" } }
+      if ($h.Index -ge 0) { $events += [pscustomobject]@{ I = $h.Index; T = (ToTime $entries[$h.Index].startedDateTime); S = '7. App redirect'; D = "$($h.Status) $(Short $h.Url 70)"; C = 'White' } }
     }
+  }
+  foreach ($ci in $pChainIdx) {
+    $events += [pscustomobject]@{ I = $ci; T = (ToTime $entries[$ci].startedDateTime); S = 'P. App redirect'; D = "$($entries[$ci].response.status) $(Short ([string]$entries[$ci].request.url) 70)"; C = 'Magenta' }
   }
   if ($events.Count -eq 0) {
     Info 'Timeline' 'no SAML traffic found in the HAR'
   }
   foreach ($ev in ($events | Sort-Object I)) {
     $ts = if ($ev.T) { '{0:HH:mm:ss}' -f $ev.T.UtcDateTime } else { '--:--:--' }
-    Out-Line ("  {0}  #{1,-4} {2,-28} {3}" -f $ts, $ev.I, $ev.S, $ev.D) 'White'
+    Out-Line ("  {0}  #{1,-4} {2,-28} {3}" -f $ts, $ev.I, $ev.S, $ev.D) $ev.C
   }
 }
 
 # =====================================================================
 #  3. SAML request (app -> Entra)
 # =====================================================================
-Write-SamlSection 'SAML request (app -> Entra, step 3)' 'Request'
+Write-SamlSection "SAML request ($(if ($proxy) { $proxy.Vendor } else { 'app' }) -> Entra, step 3)" 'Request'
 $q = $null
 if (-not $reqView) {
   if ($inResp -and -not $HarFile) {
@@ -678,7 +739,17 @@ if (-not $reqView) {
   if ($reqView.RelayState) { Info 'RelayState sent' (Short $reqView.RelayState 70) }
 }
 $issuers = @($reqs | Where-Object { $_.Req -and $_.Req.Issuer } | ForEach-Object { $_.Req.Issuer } | Select-Object -Unique)
-if ($issuers.Count -gt 1) {
+if ($proxy -and $issuers.Count -gt 1) {
+  # Chained sign-in: the app's request to the proxy and the proxy's request to Entra carry different Issuers - expected.
+  # Only requests that went to Entra must agree with each other.
+  $toEntra = @($reqs | Where-Object { $_.Req -and $_.Req.Issuer -and $_.Url -match $idpPattern } | ForEach-Object { $_.Req.Issuer } | Select-Object -Unique)
+  $toProxy = @($issuers | Where-Object { $toEntra -notcontains $_ })
+  if ($toEntra.Count -gt 1) {
+    Warn 'Different Entity IDs' ($toEntra -join '  |  ') "Requests sent to Entra used more than one Issuer. Only one matches the Entra app's Identifier - the config changed during the capture, or two apps are involved"
+  }
+  if ($toEntra.Count) { Note 'Issuer sent to Entra' "$($toEntra -join '  |  ')  (= Entra app Identifier)" }
+  if ($toProxy.Count) { Note "Issuer sent to $($proxy.Vendor)" "$($toProxy -join '  |  ')  (the app's Entity ID at $($proxy.Vendor), not in Entra - expected)" }
+} elseif ($issuers.Count -gt 1) {
   Warn 'Different Entity IDs' ($issuers -join '  |  ') "Requests in this capture used more than one Issuer. Only one matches the Entra app's Identifier - the app's config changed during the capture, or two apps are involved"
 }
 
@@ -730,7 +801,7 @@ if ($form -and $form.RequestId) {
 # =====================================================================
 #  5. SAML response
 # =====================================================================
-Write-SamlSection 'SAML response (Entra -> app, step 5)' 'Response'
+Write-SamlSection "SAML response (Entra -> $(if ($proxy) { $proxy.Vendor } else { 'app' }), step 5)" 'Response'
 $asrt = $null; $audience = ''; $dest = ''; $recip = ''; $tenant = ''; $thumbs = @()
 $sigInfo = @()   # each signature in the response, with the certificate it carries (for the Entra <-> app check)
 $tIss = $null; $tBef = $null; $tAft = $null; $nameIdFmt = ''; $authCtx = ''
@@ -1056,7 +1127,7 @@ if ($AppCertFile -or $MetadataFile) {
   }
 }
 
-Write-SamlSection 'App side (steps 6-7)' 'App'
+Write-SamlSection "$(if ($proxy) { "$($proxy.Vendor) side" } else { 'App side' }) (steps 6-7)" 'App'
 if (-not $HarFile) {
   Info 'App side' 'needs -HarFile'
 } elseif ($notSent) {
@@ -1191,6 +1262,65 @@ if (-not $HarFile) {
 }
 
 # =====================================================================
+#  7b. Downstream: proxy IdP -> app (chained sign-in only)
+#  Not Entra's leg, so nothing here is a FAIL: expected values are [CHAIN] notes (Magenta);
+#  only a clear error (non-Success status, 4xx/5xx, error page, loop back to Entra) is a WARN.
+# =====================================================================
+if ($proxy) {
+  $script:area = 'Downstream'
+  Out-Line ''
+  Out-Line "---- Downstream: $($proxy.Vendor) -> app (not Entra; informational) ----" 'Magenta'
+  $panw = $false
+  foreach ($dp in $proxy.Posts) {
+    $dx = $null
+    try { $dx = New-SamlXml (ConvertFrom-SamlValue $dp.Value) } catch { }
+    Note 'ACS POST (app)' "$($dp.Url) (#$($dp.Index))"
+    if ($dp.Url -match '(?i)^https://[^/]*paloaltonetworks\.com/') { $panw = $true }
+    if ($dx) {
+      $dIss = Get-SamlIssuer $dp.Value
+      Note 'Issuer' "$dIss  ($($proxy.Vendor), not Entra - expected)"
+      $dAud = Val "//*[local-name()='Audience']" $dx
+      if ($dAud) { Note 'Audience (app Entity ID)' $dAud }
+      $dSt = Val "/*/*[local-name()='Status']/*[local-name()='StatusCode']/@Value" $dx
+      if ($dSt -like '*:Success') { Note 'Status' 'Success' }
+      else { Warn 'Status' ($dSt -replace '.*:', '') "$($proxy.Vendor) refused the sign-in to the app - check $($proxy.Vendor)'s System Log" }
+    }
+    $de = $dp.Entry
+    $ds = [int]$de.response.status
+    $dl = Get-Header $de.response 'location' | Select-Object -First 1
+    if ($ds -ge 200 -and $ds -lt 300) {
+      Note 'App reply' "$ds"
+    } elseif ($ds -ge 300 -and $ds -lt 400) {
+      $dAbs = $dl
+      try { if ($dl) { $dAbs = [Uri]::new([Uri][string]$dp.Url, $dl).AbsoluteUri } } catch { }
+      $dv = Get-UrlVerdict $dAbs
+      if ($dv -eq 'idp') { Warn 'App reply' "$ds -> $(Short $dl 100)" "The app sent the user back to Entra - it didn't accept $($proxy.Vendor)'s response" }
+      elseif ($dv -eq 'error') { Warn 'App reply' "$ds -> $(Short $dl 100)" "The app redirected to an error page - see its log" }
+      else { Note 'App reply' "$ds redirect -> $(Short $dl 100)" }
+      if ($dAbs -match '(?i)/am/[^?]*\?.*authIndexType=') {
+        $tree = ''; if ($dAbs -match '(?i)[?&]authIndexValue=([^&]+)') { $tree = " '$(Unesc $Matches[1])'" }
+        Note 'ForgeRock AM' "login journey$tree resumed after the ACS - normal; success is decided by the next /am/json/.../authenticate call"
+      }
+    } elseif ($ds -eq 0) {
+      Info 'App reply' 'no reply recorded'
+    } else {
+      Warn 'App reply' "$ds $($de.response.statusText)" "The app errored handling $($proxy.Vendor)'s response - read the app's log"
+    }
+    $dChain = @(Get-RedirectChain $dp.Index)
+    if ($dChain.Count -and $dChain[-1].Index -ge 0) {
+      $dLast = $dChain[-1]
+      $dBad = [int]$dLast.Status -ge 400 -or (Get-UrlVerdict $dLast.Url) -eq 'error'
+      if ($dBad) { Warn 'Landed on' "$($dLast.Status) $(Short $dLast.Url 70)" "The sign-in to the app ended on an error page" }
+      else { Note 'Landed on' "$($dLast.Status) $(Short $dLast.Url 70)" }
+    }
+  }
+  if ($panw) {
+    Note 'Known exception' "Palo Alto CLM: Entra -> Palo Alto's Okta (CIAM) -> CLM (ForgeRock AM). Okta's Issuer and the 302 into /am/?...PanSSO are expected, not errors"
+  }
+  Note 'Configured in' "$($proxy.Vendor) and the app, not in Entra. If users still can't get in, check $($proxy.Vendor)'s System Log and the app's log"
+}
+
+# =====================================================================
 #  8. Verdict
 # =====================================================================
 Write-SamlSection 'Verdict' 'Verdict'
@@ -1227,6 +1357,10 @@ if ($script:fails -eq 0) {
     if ($script:failAreas[$k]) { Out-Line ("  Broke at: {0}  [{1} fail(s)]" -f $areaText[$k], $script:failAreas[$k]) 'Red' }
   }
 }
+if ($proxy) {
+  Out-Line "Chained sign-in through $($proxy.Name): the checks above are for the Entra leg ($($proxy.Vendor) <-> Entra)." 'Magenta'
+  Out-Line "The $($proxy.Vendor) -> app leg is informational (see Downstream) and never fails this verdict." 'Magenta'
+}
 
 if ($lastQ) {
   # No response: the request is all we have, so compare it with the Entra app's settings
@@ -1244,7 +1378,8 @@ if ($lastQ) {
 
 if ($x) {
   Out-Line ''
-  Out-Line "Confirm these against the app's config:" 'Cyan'
+  if ($proxy) { Out-Line "Confirm these against the Entra app's Basic SAML Configuration and $($proxy.Vendor)'s IdP settings ($($proxy.Vendor) is the 'app' Entra signs in to):" 'Cyan' }
+  else { Out-Line "Confirm these against the app's config:" 'Cyan' }
   if ($audience) { Out-Line ("  Audience    {0,-55} = app's Entity ID / Identifier" -f $audience) 'White' }
   if ($dest)     { Out-Line ("  ACS URL     {0,-55} = app's Reply URL" -f $dest) 'White' }
   foreach ($t in $thumbs) { Out-Line ("  Thumbprint  {0,-55} = Entra > Single sign-on > SAML Certificates" -f $t) 'White' }
