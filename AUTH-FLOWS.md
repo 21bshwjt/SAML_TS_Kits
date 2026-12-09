@@ -46,7 +46,7 @@ sequenceDiagram
     A-->>U: 302 into the app ✅
 ```
 
-**Example:** monday.com, ServiceNow, Salesforce.
+**Typical for:** most SaaS and in-house apps added from the Entra app gallery or as a custom (non-gallery) SAML app, where the app trusts Entra directly.
 
 <a id="flow-idp"></a>
 ## 2️⃣ Direct, started from Entra (IdP-initiated)
@@ -131,7 +131,7 @@ If these point to **Okta** rather than the app's own domain, the sign-in is chai
 | **Where to look when it fails** | Entra Sign-in logs, then the app's log | Entra Sign-in logs, then the app's log | Entra Sign-in logs, **then the proxy's log** (e.g. Okta System Log), then the app's log |
 | **What the troubleshooter checks** | Everything, end to end | Everything (request checks skipped) | The **Entra leg** in full; the proxy → app leg as information only |
 | **Normal output** | PASS / FAIL / WARN | PASS / FAIL / WARN, "IdP-initiated" | PASS / FAIL / WARN for Entra, plus 🟣 **`[CHAIN]`** lines |
-| **Example apps** | monday.com, ServiceNow | Any app opened from My Apps | Palo Alto CLM (via Palo Alto's Okta) |
+| **Typical for** | Most gallery and custom SAML apps that trust Entra directly | Any app opened from My Apps or **Test this application** | Apps whose vendor runs its own IdP (often Okta) in front of the app, e.g. Palo Alto CLM via Palo Alto's Okta |
 
 <a id="which"></a>
 ## 🔍 Which flow is mine?
